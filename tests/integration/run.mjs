@@ -3,6 +3,7 @@ import { spawnSync } from "node:child_process";
 import {
 	existsSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	writeFileSync,
 	rmSync,
@@ -14,8 +15,22 @@ import { validateStrict } from "ctrf";
 const root = process.cwd();
 const dir = mkdtempSync(path.join(tmpdir(), "codecept-integration-"));
 try {
-	for (const extension of ["js", "cjs"]) {
-		const output = path.join(dir, extension);
+	const commands = {
+		run: ["run"],
+		"workers by test": ["run-workers", "2"],
+		"workers by suite": ["run-workers", "2", "--by", "suite"],
+		"workers by pool": ["run-workers", "2", "--by", "pool"],
+	};
+	const cases = ["js", "cjs"].flatMap((extension) =>
+		Object.entries(commands).map(([mode, command]) => ({
+			extension,
+			mode,
+			command,
+			id: `${extension}-${mode.replaceAll(" ", "-")}`,
+		})),
+	);
+	for (const { extension, mode, command, id } of cases) {
+		const output = path.join(dir, id);
 		const config = {
 			tests: path.join(root, "tests/integration/scenarios_test.js"),
 			output,
@@ -31,13 +46,13 @@ try {
 			},
 			name: "ctrf-integration",
 		};
-		const configFile = path.join(dir, `config-${extension}.cjs`);
+		const configFile = path.join(dir, `config-${id}.cjs`);
 		writeFileSync(configFile, `exports.config = ${JSON.stringify(config)};\n`);
 		const result = spawnSync(
 			process.execPath,
 			[
 				"node_modules/codeceptjs/bin/codecept.js",
-				"run",
+				...command,
 				"--config",
 				configFile,
 			],
@@ -85,7 +100,12 @@ try {
 		);
 		assert.equal(failed.message, "expected integration failure");
 		assert.equal(report.results.environment.buildNumber, 42);
-		console.log(`CodeceptJS ${extension} plugin integration passed`);
+		assert.deepEqual(
+			readdirSync(output).filter((file) => file.includes("ctrf")),
+			["ctrf-report.json"],
+			"Worker parts must be removed",
+		);
+		console.log(`CodeceptJS ${extension} plugin integration passed (${mode})`);
 	}
 } finally {
 	rmSync(dir, { recursive: true, force: true });
