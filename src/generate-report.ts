@@ -6,6 +6,7 @@ import {
 import { randomUUID } from "node:crypto";
 import * as fs from "node:fs";
 import path from "node:path";
+import { isMainThread, threadId } from "node:worker_threads";
 import {
 	type AttemptHistoryEntry,
 	type CTRFReport,
@@ -110,18 +111,91 @@ export default class GenerateCtrfReport {
 			this.addTestResult(test, "skipped"),
 		);
 		this.on(event.test.finished, () => this.disposeRuntime());
-		this.on(event.all.result, () => {
-			this.disposeRuntime();
-			this.ctrfReport.results.summary.stop = Date.now();
-			this.ctrfReport.timestamp = new Date().toISOString();
-			validateStrict(this.ctrfReport, { specVersion: CURRENT_SPEC_VERSION });
-			const outputDir = options.outputDir ?? this.defaultOutputDir;
-			fs.mkdirSync(outputDir, { recursive: true });
-			fs.writeFileSync(
-				path.join(outputDir, this.filename),
-				`${JSON.stringify(this.ctrfReport, null, 2)}\n`,
-			);
+		const outputDir = options.outputDir ?? this.defaultOutputDir;
+		const outputFile = path.join(outputDir, this.filename);
+		// `run-workers` loads the plugin in the parent and in every worker thread.
+		// The parent creates this directory, workers save their part in it, and the
+		// parent writes the report. Threads share the process id, so a concurrent
+		// run uses a different directory.
+		const partsDir = path.join(
+			path.dirname(outputFile),
+			`.${path.basename(outputFile)}.${process.pid}`,
+		);
+		if (!isMainThread) {
+			// Without the directory, this worker has an output file of its own.
+			const save = () =>
+				this.finishReport(
+					fs.existsSync(partsDir)
+						? path.join(partsDir, `${threadId}.json`)
+						: outputFile,
+				);
+			// Pool mode ends with all.after, and does not emit all.result.
+			this.on(event.all.after, save);
+			this.on(event.all.result, save);
+			return;
+		}
+		this.on(event.all.result, () => this.finishReport(outputFile));
+		this.on(event.workers.before, () => {
+			fs.rmSync(partsDir, { recursive: true, force: true });
+			fs.mkdirSync(partsDir, { recursive: true });
 		});
+		this.on(event.workers.result, () => {
+			const merged = this.mergeParts(partsDir);
+			fs.rmSync(partsDir, { recursive: true, force: true });
+			if (merged) this.writeReport(outputFile);
+		});
+	}
+
+	private finishReport(file: string): void {
+		this.disposeRuntime();
+		this.ctrfReport.results.summary.stop = Date.now();
+		this.writeReport(file);
+	}
+
+	private writeReport(file: string): void {
+		this.ctrfReport.timestamp = new Date().toISOString();
+		validateStrict(this.ctrfReport, { specVersion: CURRENT_SPEC_VERSION });
+		fs.mkdirSync(path.dirname(file), { recursive: true });
+		fs.writeFileSync(file, `${JSON.stringify(this.ctrfReport, null, 2)}\n`);
+	}
+
+	/**
+	 * Replace this report's results with those of all workers, in worker order.
+	 * Returns false when no worker saved a part.
+	 */
+	private mergeParts(directory: string): boolean {
+		const parts = fs
+			.readdirSync(directory)
+			.sort((a, b) => Number.parseInt(a, 10) - Number.parseInt(b, 10))
+			.map(
+				(file) =>
+					(
+						JSON.parse(
+							fs.readFileSync(path.join(directory, file), "utf8"),
+						) as CTRFReport
+					).results,
+			);
+		if (!parts.length) return false;
+		Object.assign(this.ctrfReport, this.newReport());
+		const { results } = this.ctrfReport;
+		results.tests = parts.flatMap(({ tests }) => tests);
+		for (const { summary } of parts)
+			for (const count of [
+				"tests",
+				"passed",
+				"failed",
+				"pending",
+				"skipped",
+				"other",
+			] as const)
+				results.summary[count] += summary[count];
+		results.summary.start = Math.min(
+			...parts.map(({ summary }) => summary.start),
+		);
+		results.summary.stop = Math.max(
+			...parts.map(({ summary }) => summary.stop),
+		);
+		return true;
 	}
 
 	private newReport(): CTRFReport {

@@ -186,9 +186,13 @@ Reports capture available suite hierarchy, tags, file paths, timing, steps and
 failure message/stack. Retries replace the earlier outcome in the summary;
 `retryAttempts` contains completed attempts before the final attempt. A passing
 final attempt after a failure is marked flaky. No browser/device, attachment,
-screenshot, stdout or stderr collection is claimed by this version. Framework
-integration checks exercise single-process runs; parallel-worker aggregation
-is not verified. Use distinct output files for independent concurrent runs.
+screenshot, stdout or stderr collection is claimed by this version.
+
+`codeceptjs run-workers` writes one report with the results of all workers, in
+every `--by` mode. The parent process merges them, so keep the plugin enabled
+there, which is the CodeceptJS default. A worker whose configuration sets a
+different `outputFile` still writes its own report. Use distinct output files for
+independent concurrent runs.
 
 ## Development
 

@@ -9,7 +9,8 @@ declare module "codeceptjs/lib/event" {
 			skipped: string;
 			finished: string;
 		};
-		all: { before: string; result: string };
+		all: { before: string; after: string; result: string };
+		workers: { before: string; result: string };
 	};
 	export default event;
 }
